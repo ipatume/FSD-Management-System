@@ -1,0 +1,246 @@
+// FSD Management System — Prisma schema
+// Conventions: Prisma models = PascalCase, DB tables/columns = snake_case (via @map/@@map).
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mysql"
+  url      = env("DATABASE_URL")
+}
+
+// ---------- enums ----------
+
+enum WorkItemType {
+  CHANGE_REQUEST
+  ISSUE
+  NEW_REQUIREMENT
+}
+
+enum WorkStatus {
+  REQUEST
+  APPROVE
+  START_DEV
+  QA_TEST
+  CODE_REVIEW
+  DEPLOY
+}
+
+enum Severity {
+  CRITICAL
+  HIGH
+  MEDIUM
+  LOW
+}
+
+enum ApprovalDecision {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+// ---------- identity / RBAC ----------
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  name         String
+  passwordHash String   @map("password_hash")
+  isActive     Boolean  @default(true) @map("is_active")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+  deletedAt    DateTime? @map("deleted_at")
+
+  roles               UserRole[]
+  requestedItems      WorkItem[]         @relation("RequestedBy")
+  assignedItems       WorkItem[]         @relation("AssignedTo")
+  approvalSteps       ApprovalStep[]
+  statusLogs          StatusLog[]
+  passwordResetTokens PasswordResetToken[]
+
+  @@map("users")
+}
+
+model PasswordResetToken {
+  id        String    @id @default(cuid())
+  userId    String    @map("user_id")
+  token     String    @unique
+  expiresAt DateTime  @map("expires_at")
+  usedAt    DateTime? @map("used_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([token])
+  @@map("password_reset_tokens")
+}
+
+model Role {
+  id          String   @id @default(cuid())
+  name        String   @unique
+  description String?
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  users       UserRole[]
+  permissions RolePermission[]
+  flowLevels  ApprovalFlow[]
+
+  @@map("roles")
+}
+
+model Permission {
+  id          String   @id @default(cuid())
+  key         String   @unique // e.g. work_item.create, approval.approve
+  description String?
+
+  roles RolePermission[]
+
+  @@map("permissions")
+}
+
+model UserRole {
+  userId String @map("user_id")
+  roleId String @map("role_id")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role Role @relation(fields: [roleId], references: [id], onDelete: Cascade)
+
+  @@id([userId, roleId])
+  @@map("user_roles")
+}
+
+model RolePermission {
+  roleId       String @map("role_id")
+  permissionId String @map("permission_id")
+
+  role       Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@id([roleId, permissionId])
+  @@map("role_permissions")
+}
+
+// ---------- master data ----------
+
+model System {
+  id                      String  @id @default(cuid())
+  name                    String  @unique
+  code                    String  @unique
+  isActive                Boolean @default(true) @map("is_active")
+  // ClickUp mapping (Space → Requirement/Change Request folder → Requirement list)
+  clickupSpaceId          String? @map("clickup_space_id")
+  clickupRequirementListId String? @map("clickup_requirement_list_id")
+  createdAt               DateTime @default(now()) @map("created_at")
+  updatedAt               DateTime @updatedAt @map("updated_at")
+
+  workItems WorkItem[]
+
+  @@map("systems")
+}
+
+// ---------- work items ----------
+
+model WorkItem {
+  id            String       @id @default(cuid())
+  refNo         String       @unique @map("ref_no")
+  type          WorkItemType
+  title         String
+  description   String       @db.Text
+  severity      Severity     @default(MEDIUM)
+  status        WorkStatus   @default(REQUEST)
+  dueDate       DateTime?    @map("due_date")
+
+  systemId      String       @map("system_id")
+  requesterId   String       @map("requester_id")
+  assigneeId    String?      @map("assignee_id")
+
+  clickupTaskId  String? @map("clickup_task_id")
+  clickupTaskUrl String? @map("clickup_task_url")
+
+  createdAt DateTime  @default(now()) @map("created_at")
+  updatedAt DateTime  @updatedAt @map("updated_at")
+  deletedAt DateTime? @map("deleted_at")
+
+  system    System        @relation(fields: [systemId], references: [id])
+  requester User          @relation("RequestedBy", fields: [requesterId], references: [id])
+  assignee  User?         @relation("AssignedTo", fields: [assigneeId], references: [id])
+
+  attachments   Attachment[]
+  approvalSteps ApprovalStep[]
+  statusLogs    StatusLog[]
+
+  @@index([type])
+  @@index([status])
+  @@index([systemId])
+  @@map("work_items")
+}
+
+model Attachment {
+  id         String   @id @default(cuid())
+  workItemId String   @map("work_item_id")
+  fileName   String   @map("file_name")
+  fileUrl    String   @map("file_url")
+  mimeType   String   @map("mime_type")
+  sizeBytes  Int      @map("size_bytes")
+  // null = work-item level; otherwise tied to a workflow step
+  stepStatus WorkStatus? @map("step_status")
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  workItem WorkItem @relation(fields: [workItemId], references: [id], onDelete: Cascade)
+
+  @@index([workItemId])
+  @@map("attachments")
+}
+
+// ---------- approval flow ----------
+
+model ApprovalFlow {
+  id            String       @id @default(cuid())
+  type          WorkItemType
+  level         Int // 1..N (max level per type)
+  approverRoleId String      @map("approver_role_id")
+
+  approverRole Role @relation(fields: [approverRoleId], references: [id])
+
+  @@unique([type, level])
+  @@map("approval_flows")
+}
+
+model ApprovalStep {
+  id         String           @id @default(cuid())
+  workItemId String           @map("work_item_id")
+  level      Int
+  decision   ApprovalDecision @default(PENDING)
+  approverId String?          @map("approver_id")
+  signature  String?          @db.Text // base64 e-signature
+  reason     String?          @db.Text // rejection reason
+  decidedAt  DateTime?        @map("decided_at")
+  createdAt  DateTime         @default(now()) @map("created_at")
+
+  workItem WorkItem @relation(fields: [workItemId], references: [id], onDelete: Cascade)
+  approver User?    @relation(fields: [approverId], references: [id])
+
+  @@unique([workItemId, level])
+  @@map("approval_steps")
+}
+
+// ---------- audit ----------
+
+model StatusLog {
+  id         String     @id @default(cuid())
+  workItemId String     @map("work_item_id")
+  fromStatus WorkStatus? @map("from_status")
+  toStatus   WorkStatus @map("to_status")
+  actorId    String     @map("actor_id")
+  signature  String?    @db.Text
+  note       String?    @db.Text
+  createdAt  DateTime   @default(now()) @map("created_at")
+
+  workItem WorkItem @relation(fields: [workItemId], references: [id], onDelete: Cascade)
+  actor    User     @relation(fields: [actorId], references: [id])
+
+  @@index([workItemId])
+  @@map("status_logs")
+}
